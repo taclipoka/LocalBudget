@@ -1,0 +1,242 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Ledger</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}body{background:#0f1115;color:#e6e8ec;height:100dvh;display:flex;flex-direction:column}
+header,#bar{background:#181b20;border-bottom:1px solid #2a2f3a;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:6px}
+#bar{background:#13161b;font-size:12px;color:#8b92a2}in{border-top:1px solid #2a2f3a;border-bottom:none}
+button{background:#232730;border:1px solid #2a2f3a;color:#e6e8ec;border-radius:6px;padding:6px 9px;border-radius:6px;font-size:13px}p{background:#3b82f6;border:none;color:#fff}
+#chat{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:7px}
+.m{max-width:88%;padding:8px 10px;border-radius:9px;font-size:14px;border:1px solid #2a2f3a;word-wrap:break-word}.u{align-self:flex-end;background:#1e293b}.b{align-self:flex-start;background:#161920}
+.m img{max-width:100%;max-height:160px;border-radius:5px;margin-top:5px;display:block}
+t{display:block;margin-top:4px;padding:4px 6px;background:#0b0d10;border-left:2px solid #10b981;font-family:monospace;font-size:11px;color:#a7f3d0;white-space:pre-wrap}q{border-color:#f59e0b;color:#fcd34d;background:#271c12;font-family:inherit}
+textarea,input{flex:1;background:#0f1115;border:1px solid #2a2f3a;color:#e6e8ec;border-radius:7px;padding:8px;font-size:14px;outline:none}
+.mod{display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:9;justify-content:center;align-items:center;padding:12px}
+.card{background:#181b20;border:1px solid #2a2f3a;border-radius:10px;width:100%;max-width:420px;max-height:85dvh;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+pre{background:#0b0d10;padding:7px;border-radius:5px;font-size:11px;overflow-x:auto}
+</style></head><body>
+
+<header>
+    <b>Ledger</b><small id="mb" style="color:#60a5fa"></small>
+    <div>
+        <button onclick="openDb()">🗄️</button>
+        <button onclick="openCfg()">⚙️</button>
+    </div>
+</header>
+
+<div id="bar"><span id="st">...</span><span id="qc"></span></div>
+<div id="chat"></div>
+
+<div id="in">
+    <input type="file" id="fi" accept="image/*" hidden onchange="onFile(event)">
+    <button onclick="fi.click()">📎</button>
+    <span id="pv" style="display:none;color:#10b981;font-size:12px" onclick="img64=null;this.style.display='none'">❌Фото❌</span>
+    <textarea id="txt" rows="1" placeholder="Запрос или фото..."></textarea>
+    <button class="p" id="sb" onclick="send()">▶</button>
+</div>
+
+<div class="mod" id="mc">
+    <div class="card">
+        <b>API</b><br>
+        <input id="cu"><br>
+        <input id="ck" type="password" placeholder="sk-..."><br>
+        <input id="cm">
+        <div style="display:flex;gap:6px">
+            <button onclick="cu.value='https://api.proxyapi.ru/openai/v1'">ProxyAPI</button>
+            <button onclick="cu.value='http://127.0.0.1:8080/v1'">Local</button>
+            <button class="p" onclick="localStorage.u=cu.value;localStorage.k=ck.value;localStorage.m=cm.value;upd();cls()">OK</button>
+        </div>
+    </div>
+</div>
+
+<div class="mod" id="md">
+    <div class="card">
+        <b>БД</b><br>
+        <div style="display:flex;gap:6px">
+            <button onclick="dl(db.export(),'b.sqlite')">⬇ SQLite</button>
+            <button onclick="expL()">⬇ jsonl</button>
+        </div>
+        <button onclick="imp.click()">⬆ Загрузить</button>
+        <input type="file" id="imp" hidden onchange="impD(event)">
+        <pre id="dv"></pre>
+        <pre id="mv"></pre>
+        <div style="display:flex;justify-content:space-between">
+            <button onclick="cls()">Закрыть</button>
+            <button class="p" onclick="cls();txt.value='Добавь поле и перепройди старые записи для извлечения: ';sb.click()">▶ Replay</button>
+            <button class="p" onclick="cls()">OK</button>
+        </div>
+    </div>
+</div>
+
+<script>
+let db,SQL,img64=null;
+const kv=(m,fn)=>new Promise(r=>{const q=indexedDB.open("LDB",1);q.onupgradeneeded=e=>e.target.result.createObjectStore("s");q.onsuccess=e=>fn(e.target.result.transaction("s","m").objectStore("s"),r);});
+const get=k=>kv("readonly",(s,r)=>s.get(k).onsuccess=()=>r({result:s.result}));
+const set=(k,v)=>kv("readwrite",(s,r)=>s.put(v,k).transaction.oncomplete=()=>r({}));
+const cfg=()=>({u:localStorage.u||"https://api.proxyapi.ru/openai/v1",k:localStorage.k||"",m:localStorage.m||"gpt-4o-mini"});
+
+window.onload=async()=>{
+    navigator.storage?.persist?.();
+    SQL=await initSqlJs({locateFile:f=>`https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}`});
+    const b=await get("db");
+    db=b.result?new SQL.Database(new Uint8Array(b.result)):new SQL.Database();
+    
+    // Если база новая, создаем таблицы
+    db.run("CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY,evt TEXT UNIQUE,dt TEXT,type TEXT,amount REAL,cat TEXT,acc TEXT,title TEXT,meta TEXT,del INT DEFAULT 0);");
+    db.run("CREATE TABLE IF NOT EXISTS _q(id INTEGER PRIMARY KEY,evt TEXT,q TEXT,st TEXT DEFAULT 'open');");
+    
+    await save();
+    upd();
+    const evs=(await get("evs")).result||[];
+    for(const e of evs.slice(-15)) {
+        add("u", e.t||"❌Фото", e.im);
+        add("m_"+e.id, null);
+    }
+};
+
+async function save(){await set("db",db.export());upd();}
+
+function upd(){
+    st.innerText="Записей: "+(db.exec("SELECT COUNT(*) FROM ledger WHERE del=0")[0]?.values[0][0]||0);
+    qc.innerText="Вопросов: "+(db.exec("SELECT COUNT(*) FROM _q WHERE st='open'")[0]?.values[0][0]||0);
+    mb.innerText=cfg().m;
+}
+
+function safeSQL(arr,rsn){
+    return arr.map(s=>{
+        s=s.trim();if(!s)return null;
+        if(/\b(DROP|TRUNCATE|DETACH|ATTACH|VACUUM|PRAGMA)\b/i.test(s)&&!/^DELETE\b/i.test(s)&&!/\bWHERE\b/i.test(s)&&!/^ALTER\b/i.test(s)&&!/\bDROP\b/i.test(s))return"BLOCKED:"+s;
+        try{
+            db.run(s);
+            if(/^CREATE|ALTER\b/i.test(s)) db.run("INSERT INTO _mig(dt,sql,rsn)VALUES(?,?,?)",[new Date().toISOString(),s,rsn||""]);
+            return"OK:"+s;
+        }catch(e){return"ERR:"+e.message;}
+    }).filter(x=>x).join("\n");
+}
+
+function onFile(e){
+    const f=e.target.files[0];if(!f)return;
+    const r=new FileReader();
+    r.onload=ev=>{
+        const i=new Image();
+        i.onload=()=>{
+            const c=document.createElement("canvas"),m=1024;
+            let w=i.width,h=i.height;
+            if(w>m||h>m){const r=Math.min(m/w,m/h);w=Math.round(w*r);h=Math.round(h*r);}
+            c.width=w;c.height=h;c.getContext("2d").drawImage(i,0,0,w,h);
+            img64=c.toDataURL("image/jpeg",.8);pv.style.display="inline";
+        };
+        i.src=ev.target.result;
+    };
+    r.readAsDataURL(f);
+}
+
+async function send(){
+    const raw=txt.value.trim();
+    if(!raw&&!img64)return;
+    const c=cfg();
+    if(!c.k&&!c.u.includes("proxyapi"))return openCfg();
+    
+    const id="e_"+new Date().toISOString();
+    const evs=(await get("evs")).result||[];
+    evs.push({id,dt:new Date().toISOString(),t:raw,im:img64});
+    await set("evs",evs);
+    
+    if(img64) await set("m_"+id,img64);
+    
+    add("u",raw||"❌Фото",img64);
+    txt.value="";img64=null;pv.style.display="none";sb.disabled=true;
+    
+    try{
+        const ddl=db.exec("SELECT sql FROM sqlite_master WHERE type='table'")[0]?.values.map(r=>r[0]).join("\n")||"";
+        const cats=JSON.stringify(db.exec("SELECT DISTINCT cat,acc FROM ledger WHERE del=0 LIMIT 30")[0]?.values||[]);
+        const qs=JSON.stringify(db.exec("SELECT id,q FROM _q WHERE st='open'")[0]?.values||[]);
+        const rec=JSON.stringify(db.exec("SELECT id,dt,type,amount,cat,acc,title,meta FROM ledger WHERE del=0 ORDER BY id DESC LIMIT 6")[0]?.values||[]);
+        
+        const ws=raw.split(/\s+/).filter(w=>w.length>3).slice(0,3);
+        let rel="[]";
+        if(ws.length){
+            const st=db.prepare(`SELECT id,dt,type,amount,cat,acc,title,meta FROM ledger WHERE del=0 AND (${ws.map(()=>"title LIKE ? OR meta LIKE ?").join(" OR ")}) LIMIT 6`);
+            st.bind(ws.flatMap(w=>[`%${w}%`,`%${w}%`]));
+            const rv=[];while(st.step())rv.push(st.getAsObject());
+            st.free();rel=JSON.stringify(rv);
+        }
+        
+        const sys=`ROLE:SQLite Finance Engine. NOW:${new Date().toISOString()} EVT:${id}\nSCHEMA:\n${ddl}\nCATS:${cats}\nOPEN_Q:${qs}\nREL:${rel}\nREC:${rec}\nRULES:1.Store facts via INSERT/UPDATE. One-off details->'meta' JSON. ALTER/CREATE only for recurring entities/currency etc. 2.NO DROP/TRUNCATE/DELETE without WHERE. Soft-delete:del=1. 3.If answering OPEN_Q->put id in 'res_ids' & update DB. Missing critical info->new_q. 4.Analytics->sel_sql. 5.STRICT JSON:{"sql":[],"rsn":"","sel_sql":"","res_ids":[],"new_q":null,"reply":"кратко по-русски"}`;
+        
+        const content=[{type:"text",text:(raw||"📸Распознай фото и внеси в БД").replace(/\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/g,"[CARD]")}];
+        if(img64)content.push({type:"image_url",image_url:{url:img64}});
+        
+        const r=await fetch(c.u.replace(/\/+$/,'')+"/chat/completions",{
+            method:"POST",
+            headers:{"Content-Type":"application/json","Authorization":"Bearer "+(c.k||"x")},
+            body:JSON.stringify({model:c.m,temperature:1,messages:[{role:"system",content:sys},{role:"user",content:content}]})
+        });
+        
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        const j=await r.json();
+        const o=JSON.parse(j.choices[0].message.content.trim().replace(/^```json\s*/i,'').replace(/```\s*$/,''));
+        
+        // ВЫПОЛНЕНИЕ SQL, КОТОРОЕ СГЕНЕРИРОВАЛ ИИ
+        let sl = "";
+        if (o.sql) {
+            const sqlArr = Array.isArray(o.sql) ? o.sql : [o.sql];
+            sl = safeSQL(sqlArr, o.rsn);
+        } else if (o.rsn) {
+            sl = "Reason: " + o.rsn;
+        }
+
+        let stx="";
+        if(o.sel_sql&&/^\s*SELECT\b/i.test(o.sel_sql.trim())){
+            try{stx="\n"+JSON.stringify(db.exec(o.sel_sql)[0]?.values||[])}catch(e){stx="\n⚠️"+e.message;}
+        }
+        
+        if(Array.isArray(o.res_ids)) o.res_ids.forEach(rid=>db.run("UPDATE _q SET st='ok' WHERE id=?",[rid]));
+        if(o.new_q) db.run("INSERT INTO _q(evt,q)VALUES(?,?)",[id,o.new_q]);
+        
+        await save();
+        
+        const rem=db.exec("SELECT id,q FROM _q WHERE st='open' LIMIT 2")[0]?.values.map(x=>`❓[${x[0]}]: ${x[1]}`).join("\n")||"";
+        
+        add("b",(o.reply||"OK")+stx,null,sl,rem);
+    }catch(e){
+        add("b","❌"+e.message);
+    }finally{
+        sb.disabled=false;
+    }
+}
+
+function add(t,im,sql,q){
+    const d=document.createElement("div");
+    d.className="m "+t;
+    d.innerText=t;
+    if(im){const i=document.createElement("img");i.src=im;d.appendChild(i);}
+    if(sql){const s=document.createElement("span");s.className="s";s.innerText=sql;d.appendChild(s);}
+    if(q){const x=document.createElement("span");x.className="q";x.innerText=q;d.appendChild(x);}
+    chat.appendChild(d);
+    while(chat.children.length>25)chat.removeChild(chat.firstChild);
+    chat.scrollTop=chat.scrollHeight;
+}
+
+function openCfg(){const c=cfg();cu.value=c.u;ck.value=c.k;cm.value=c.m;mc.style.display="flex";}
+
+function openDb(){
+    const s=db.exec("SELECT sql FROM sqlite_master WHERE type='table'");
+    dv.innerText=s.length?s[0].values.map(r=>r[0]).join("\n"):"";
+    const m=db.exec("SELECT v,rsn,sql FROM _mig ORDER BY v DESC LIMIT 8");
+    mv.innerText=m.length?m[0].values.map(r=> `v${r[0]}:${r[1]}:${r[2]}`).join("\n"):"Нет миграций";
+    md.style.display="flex";
+}
+
+function cls(){mc.style.display=md.style.display="none";}
+function dl(d,n){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([d]));a.download=n;a.click();}
+async function expL(){const e=(await get("evs")).result||[];dl(e.map(x=>JSON.stringify(x)).join("\n"),"events.jsonl");}
+
+function impD(e){
+    const r=new FileReader();
+    r.onload=async ev=>{
+        db=new SQL.Database(new Uint8Array(ev.target.result));
+        await save();cls();
+    };
+    r.readAsArrayBuffer(e.target.files[0]);
+}
+</script></body></html>
