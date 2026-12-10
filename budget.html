@@ -1,15 +1,22 @@
 <!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Ledger</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
 <style>
-*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}body{background:#0f1115;color:#e6e8ec;height:100dvh;display:flex;flex-direction:column}
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}
+body{background:#0f1115;color:#e6e8ec;height:100dvh;display:flex;flex-direction:column}
 header,#bar{background:#181b20;border-bottom:1px solid #2a2f3a;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:6px}
-#bar{background:#13161b;font-size:12px;color:#8b92a2}in{border-top:1px solid #2a2f3a;border-bottom:none}
-button{background:#232730;border:1px solid #2a2f3a;color:#e6e8ec;border-radius:6px;padding:6px 9px;border-radius:6px;font-size:13px}p{background:#3b82f6;border:none;color:#fff}
+#bar{background:#13161b;font-size:12px;color:#8b92a2}
+#in{border-top:1px solid #2a2f3a;padding:8px;display:flex;gap:6px;align-items:flex-end;background:#181b20}
+button{background:#232730;border:1px solid #2a2f3a;color:#e6e8ec;border-radius:6px;padding:6px 9px;font-size:13px;cursor:pointer}
+button.p{background:#3b82f6;border:none;color:#fff}
 #chat{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:7px}
-.m{max-width:88%;padding:8px 10px;border-radius:9px;font-size:14px;border:1px solid #2a2f3a;word-wrap:break-word}.u{align-self:flex-end;background:#1e293b}.b{align-self:flex-start;background:#161920}
+.m{max-width:88%;padding:8px 10px;border-radius:9px;font-size:14px;border:1px solid #2a2f3a;word-wrap:break-word}
+.u{align-self:flex-end;background:#1e293b}
+.b{align-self:flex-start;background:#161920}
 .m img{max-width:100%;max-height:160px;border-radius:5px;margin-top:5px;display:block}
-t{display:block;margin-top:4px;padding:4px 6px;background:#0b0d10;border-left:2px solid #10b981;font-family:monospace;font-size:11px;color:#a7f3d0;white-space:pre-wrap}q{border-color:#f59e0b;color:#fcd34d;background:#271c12;font-family:inherit}
+.sql-block{display:block;margin-top:4px;padding:4px 6px;background:#0b0d10;border-left:2px solid #10b981;font-family:monospace;font-size:11px;color:#a7f3d0;white-space:pre-wrap;overflow-x:auto}
+.q{display:block;margin-top:4px;padding:4px 6px;border-left:2px solid #f59e0b;color:#fcd34d;background:#271c12;font-family:inherit;font-size:12px}
 textarea,input{flex:1;background:#0f1115;border:1px solid #2a2f3a;color:#e6e8ec;border-radius:7px;padding:8px;font-size:14px;outline:none}
+textarea{resize:none}
 .mod{display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:9;justify-content:center;align-items:center;padding:12px}
 .card{background:#181b20;border:1px solid #2a2f3a;border-radius:10px;width:100%;max-width:420px;max-height:85dvh;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
 pre{background:#0b0d10;padding:7px;border-radius:5px;font-size:11px;overflow-x:auto}
@@ -29,7 +36,7 @@ pre{background:#0b0d10;padding:7px;border-radius:5px;font-size:11px;overflow-x:a
 <div id="in">
     <input type="file" id="fi" accept="image/*" hidden onchange="onFile(event)">
     <button onclick="fi.click()">📎</button>
-    <span id="pv" style="display:none;color:#10b981;font-size:12px" onclick="img64=null;this.style.display='none'">❌Фото❌</span>
+    <span id="pv" style="display:none;color:#10b981;font-size:12px;padding-bottom:8px;cursor:pointer" onclick="img64=null;this.style.display='none'">❌Фото❌</span>
     <textarea id="txt" rows="1" placeholder="Запрос или фото..."></textarea>
     <button class="p" id="sb" onclick="send()">▶</button>
 </div>
@@ -80,16 +87,16 @@ window.onload=async()=>{
     const b=await get("db");
     db=b.result?new SQL.Database(new Uint8Array(b.result)):new SQL.Database();
     
-    // Если база новая, создаем таблицы
+    // Создаем все необходимые таблицы (включая _mig)
     db.run("CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY,evt TEXT UNIQUE,dt TEXT,type TEXT,amount REAL,cat TEXT,acc TEXT,title TEXT,meta TEXT,del INT DEFAULT 0);");
     db.run("CREATE TABLE IF NOT EXISTS _q(id INTEGER PRIMARY KEY,evt TEXT,q TEXT,st TEXT DEFAULT 'open');");
+    db.run("CREATE TABLE IF NOT EXISTS _mig(id INTEGER PRIMARY KEY, v INT, dt TEXT, sql TEXT, rsn TEXT);");
     
     await save();
     upd();
     const evs=(await get("evs")).result||[];
     for(const e of evs.slice(-15)) {
         add("u", e.t||"❌Фото", e.im);
-        add("m_"+e.id, null);
     }
 };
 
@@ -104,12 +111,29 @@ function upd(){
 function safeSQL(arr,rsn){
     return arr.map(s=>{
         s=s.trim();if(!s)return null;
-        if(/\b(DROP|TRUNCATE|DETACH|ATTACH|VACUUM|PRAGMA)\b/i.test(s)&&!/^DELETE\b/i.test(s)&&!/\bWHERE\b/i.test(s)&&!/^ALTER\b/i.test(s)&&!/\bDROP\b/i.test(s))return"BLOCKED:"+s;
+        
+        const upper = s.toUpperCase();
+        
+        // КРИТИЧЕСКИЙ ФИКС ЗАЩИТЫ: Блокируем опасные команды
+        if (/\b(DROP|TRUNCATE|DETACH|ATTACH|VACUUM)\b/.test(upper) && !upper.startsWith("ALTER TABLE") && !upper.includes(" DROP COLUMN")) {
+             return "BLOCKED:" + s;
+        }
+        if (upper.startsWith("ALTER TABLE") && upper.includes(" DROP COLUMN")) {
+             return "BLOCKED:" + s;
+        }
+        if (upper.startsWith("DELETE") && !upper.includes("WHERE")) {
+             return "BLOCKED:" + s;
+        }
+        
         try{
             db.run(s);
-            if(/^CREATE|ALTER\b/i.test(s)) db.run("INSERT INTO _mig(dt,sql,rsn)VALUES(?,?,?)",[new Date().toISOString(),s,rsn||""]);
+            if(/^CREATE|ALTER/i.test(s)) {
+                db.run("INSERT INTO _mig(dt,sql,rsn)VALUES(?,?,?)",[new Date().toISOString(),s,rsn||""]);
+            }
             return"OK:"+s;
-        }catch(e){return"ERR:"+e.message;}
+        }catch(e){
+            return"ERR:"+e.message;
+        }
     }).filter(x=>x).join("\n");
 }
 
@@ -174,9 +198,13 @@ async function send(){
         
         if(!r.ok)throw new Error("HTTP "+r.status);
         const j=await r.json();
-        const o=JSON.parse(j.choices[0].message.content.trim().replace(/^```json\s*/i,'').replace(/```\s*$/,''));
         
-        // ВЫПОЛНЕНИЕ SQL, КОТОРОЕ СГЕНЕРИРОВАЛ ИИ
+        // Более надежный парсинг JSON (на случай, если модель добавит текст вокруг)
+        const contentStr = j.choices[0].message.content.trim();
+        const jsonMatch = contentStr.match(/\{[\s\S]*\}/);
+        if(!jsonMatch) throw new Error("Не удалось найти JSON в ответе");
+        const o = JSON.parse(jsonMatch[0]);
+        
         let sl = "";
         if (o.sql) {
             const sqlArr = Array.isArray(o.sql) ? o.sql : [o.sql];
@@ -205,13 +233,34 @@ async function send(){
     }
 }
 
-function add(t,im,sql,q){
+// КРИТИЧЕСКИЙ ФИКС: Исправлена сигнатура функции и вывод элементов
+function add(cls, text, im, sql, q){
     const d=document.createElement("div");
-    d.className="m "+t;
-    d.innerText=t;
-    if(im){const i=document.createElement("img");i.src=im;d.appendChild(i);}
-    if(sql){const s=document.createElement("span");s.className="s";s.innerText=sql;d.appendChild(s);}
-    if(q){const x=document.createElement("span");x.className="q";x.innerText=q;d.appendChild(x);}
+    d.className = "m " + cls;
+    
+    if (text) {
+        const tSpan = document.createElement("span");
+        tSpan.innerText = text;
+        d.appendChild(tSpan);
+    }
+    if(im){
+        const i=document.createElement("img");
+        i.src=im;
+        d.appendChild(i);
+    }
+    if(sql){
+        const s=document.createElement("span");
+        s.className="sql-block";
+        s.innerText=sql;
+        d.appendChild(s);
+    }
+    if(q){
+        const x=document.createElement("span");
+        x.className="q";
+        x.innerText=q;
+        d.appendChild(x);
+    }
+    
     chat.appendChild(d);
     while(chat.children.length>25)chat.removeChild(chat.firstChild);
     chat.scrollTop=chat.scrollHeight;
@@ -222,7 +271,7 @@ function openCfg(){const c=cfg();cu.value=c.u;ck.value=c.k;cm.value=c.m;mc.style
 function openDb(){
     const s=db.exec("SELECT sql FROM sqlite_master WHERE type='table'");
     dv.innerText=s.length?s[0].values.map(r=>r[0]).join("\n"):"";
-    const m=db.exec("SELECT v,rsn,sql FROM _mig ORDER BY v DESC LIMIT 8");
+    const m=db.exec("SELECT v,rsn,sql FROM _mig ORDER BY id DESC LIMIT 8");
     mv.innerText=m.length?m[0].values.map(r=> `v${r[0]}:${r[1]}:${r[2]}`).join("\n"):"Нет миграций";
     md.style.display="flex";
 }
